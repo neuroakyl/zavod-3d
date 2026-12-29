@@ -27,11 +27,12 @@ def upala(c):
 
     def fall(t):
         k = clamp(t / T)
-        z = 7.5 * (1 - k * k)
+        z = 2.0 * (1 - k * k)                 # с первого кадра банка уже видна: пустое начало листают
         q = max(0, t - T)
         z += 0.22 * abs(math.sin(q * 9)) * math.exp(-q * 6) if q else 0
-        return dict(loc=(0, 0, z), rot=(0.55 * (1 - k) + 0.05 * math.sin(q * 14) * math.exp(-q * 4), 0.35 * (1 - k), -0.9 * (1 - out(t / 1.2)) + 0.05 * t))
+        return dict(loc=(0.3 * (1 - k), 0, z), rot=(0.55 * (1 - k) + 0.05 * math.sin(q * 14) * math.exp(-q * 4), 0.22 * (1 - k), -0.9 * (1 - out(t / 1.2)) + 0.05 * t))
     c.animate(j, fall)
+    c.geroy(j, 'банка')
     thin = liquid(HONEY, 2.2, glow=0.04, body=.0)
     splash(c, thin, at=T - 0.03, r0=1.25, h=1.5)
     drops(c, thin, 46, at=T)
@@ -46,8 +47,8 @@ def jailoo(c):
     backdrop(c, (0.55, 0.82, 1.0), (0.01, 0.07, 0.34), y=30, center=(0.5, 0.14), size=0.30, strength=1.0, wh=(60, 60), z=14)   # небо темнеет кверху: титры на синем
     rnd = random.Random(4)
     # горы со снегом
-    snow = by_height((0.09, 0.20, 0.27), (0.93, 0.97, 1.0), 3.7, .35)
-    for x, y, w, h, s in ((-6, 26, 9, 7.2, 1), (5, 27, 10, 8.2, 2), (13, 25, 8, 6, 3), (-15, 27, 9, 7.5, 4)):
+    snow = by_height((0.09, 0.20, 0.27), (0.93, 0.97, 1.0), 2.5, .3)
+    for x, y, w, h, s in ((-6, 26, 9, 5.0, 1), (5, 27, 10, 5.4, 2), (13, 25, 8, 4.4, 3), (-15, 27, 9, 5.0, 4)):   # вершины ниже титров
         n = 90
         vs, fs = [], []
         r2 = random.Random(s)
@@ -118,6 +119,7 @@ def jailoo(c):
     lamp(c, (0, 14, 16), (0, 18, 0), (18, 10), 5200, (1, .97, .9))
     j = jar(c, liquid(HONEY, 0.5, glow=.10, body=.5), bal_label())
     c.animate(j, lambda t: dict(loc=(0, 0, 0.05), rot=(0, 0, -.18 + .13 * t)))
+    c.geroy(j, 'банка')
     c.camera(lambda t: ((1.9 - 1.35 * t, -12.2 + .35 * t, 2.6), (.05, 0, 2.05)), lens=62)
 
 
@@ -142,7 +144,8 @@ def kashyk(c):
     coat = lathe(c, 'мёд на ложке', smooth_profile([(0, -.12), (.32, -.10), (.60, .08), (.74, .45), (.78, .85), (.72, 1.18), (.55, 1.42), (.34, 1.56), (.16, 1.62), (.12, 1.6)], 5), honey, 72,
                  wobble=lambda a, z: .035 * math.sin(a * 3 + z * 5) + .02 * math.sin(a * 5 - z * 3))
     sp = group(c, stick, coat)
-    c.animate(sp, lambda t: dict(loc=(.04 * noise(t), 0, 2.75 + 1.6 * (1 - out(t / .5))), rot=(-.12, .42, 1.1 * t)))
+    sp.rotation_mode = 'ZYX'            # сначала крутится вокруг себя, потом наклон: ручка уходит вбок и не лезет под титры
+    c.animate(sp, lambda t: dict(loc=(-.55 + .04 * noise(t), 0, 2.75 + 1.0 * (1 - out(t / .5))), rot=(-.12, .95, 1.1 * t)))
     # струя: тонкая книзу, у чаши закручивается
     n = 60
     base = tube(c, [(0, 0, 3 - i * .05) for i in range(n)], [.05] * n, honey, 14, 'струя')
@@ -180,7 +183,7 @@ def kashyk(c):
         pool.data.vertices.foreach_set('co', co)
         pool.data.update()
     c.per_frame.append(wave)
-    float_around(c, lambda: flower(c, (1, 1, 1), seed=1), 9, r=(1.5, 2.4), z=(1.5, 5.0), size=(.7, 1.15), y=(-.6, 2.2), spin=.9)
+    float_around(c, lambda: flower(c, (1, 1, 1), seed=1), 9, r=(1.5, 2.4), z=(1.0, 3.9), size=(.7, 1.15), y=(-.6, 2.2), spin=.9)
     c.camera(lambda t: ((-.9 + .5 * t, -11.4 + .5 * t, 4.0), (0, 0, 3.15)), lens=62, focus=11.0, fstop=1.6)
 
 
@@ -216,7 +219,7 @@ def tovar(c):
         lp = ball(c, .34, ribbon, squash=.62)
         lp.location, lp.rotation_euler, lp.scale, lp.parent = (sx * .32, 0, 2.02), (0, -sx * .5, 0), (1, .5, 1), bx
     items = [
-        (jar(c, liquid(HONEY, .5, glow=.12, body=.6), bal_label()), (0, -.4, 0), 0.10, 1.0, .06),
+        (jar(c, liquid(HONEY, .5, glow=.12, body=.6), bal_label()), (0, -.4, 0), -.9, 1.0, .06),
         (bottle(c, liquid((.35, .80, 1.0), .25), l_bot), (-1.55, 1.2, 0), 0.55, 1.1, .16),
         (can(c, l_can), (1.5, -.95, 0), 0.80, .72, -.12),
         (phone(c, p('ekran.png')), (1.62, 1.35, 2.0), 1.05, 1.38, -.22),
@@ -224,11 +227,11 @@ def tovar(c):
     ]
     for o, pos, t0, s, r in items:
         c.animate(o, lambda t, pos=pos, t0=t0, s=s, r=r: dict(
-            loc=(pos[0], pos[1], pos[2] + 1.6 * (1 - spring(t - t0, 1.6, 6)) * (t > t0)), rot=(0, 0, r + 2.4 * (1 - out((t - t0) / .8)) + .10 * math.sin(t * 1.3 + pos[0])),
+            loc=(pos[0], pos[1], pos[2] + 1.6 * (1 - spring(t - t0, 1.6, 6)) * (t > t0)), rot=(0, 0, r + 1.3 * (1 - out((t - t0) / .8)) + .10 * math.sin(t * 1.3 + pos[0])),
             scale=max(1e-3, s * min(1.12, spring(t - t0, 2.0, 7)))))
     conf = [solid(q, .4, 0, .3) for q in ((1, .75, .1), (1, .25, .3), (.2, .85, .5))]
     for k, m in enumerate(conf):
-        float_around(c, lambda m=m: ball(c, .09, m, sub=2), 9, r=(.6, 3.2), z=(.8, 6.0), size=(.5, 1.3), seed=20 + k, y=(.5, 3.5))
+        float_around(c, lambda m=m: ball(c, .09, m, sub=2), 9, r=(.6, 3.2), z=(.8, 4.2), size=(.5, 1.3), seed=20 + k, y=(.5, 3.5))
     c.camera(lambda t: ((.5 * math.sin(t * .5) - .1, -13.0 - 4.4 * out(t / 1.9), 3.1), (.06, 0, 2.35 + .35 * out(t / 1.9))), lens=62)
 
 
@@ -237,9 +240,9 @@ SCENES = [
          zvuki=[(0.0, 'whoosh', .5), (.42, 'hit', .75), (.44, 'splash', .6)]),
     dict(scena=jailoo, sec=2.75, golos='Жайлоонун гүлүнөн.', titry=dict(lines=['ЖАЙЛООНУН', '*ГҮЛҮНӨН'], size=140, y=200), t0=.15, step=.42,
          zvuki=[(0, 'whoosh', .4), (.6, 'shine', .25)]),
-    dict(scena=kashyk, sec=3.0, golos='Бир кашыкта — бүтүн жай.', titry=dict(lines=['БИР КАШЫКТА', '*БҮТҮН *ЖАЙ'], size=132, y=190), t0=.15, step=.34,
+    dict(scena=kashyk, sec=3.0, golos='Бир кашыкта — бүтүн жай.', titry=dict(lines=['БИР КАШЫКТА', '*БҮТҮН *ЖАЙ'], size=108, y=170), t0=.15, step=.34,
          zvuki=[(0, 'whoosh', .4), (.65, 'splash', .28)]),
     dict(scena=tovar, sec=4.0, golos='Сен да товарыңды ушинтип көрсөт!', titry=dict(lines=['СЕН ДА', '*ТОВАРЫҢДЫ', 'УШИНТИП КӨРСӨТ!'], size=124, y=170), t0=.15, step=.30,
-         zvuki=[(0, 'whoosh', .4), (.12, 'hit', .45), (.57, 'pop', .4), (.82, 'pop', .4), (1.07, 'pop', .4), (1.32, 'pop', .4), (1.7, 'shine', .3)]),
+         zvuki=[(0, 'whoosh', .4), (.57, 'pop', .4), (.82, 'pop', .4), (1.07, 'pop', .4), (1.32, 'pop', .4), (1.7, 'shine', .3)]),
 ]
 TAIL = 1.7

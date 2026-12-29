@@ -28,9 +28,10 @@ def label(path, title, sub='', bg=(255, 249, 232), main=(120, 52, 4), accent=(21
     d.rectangle((0, h - b, w, h), fill=accent)
     if art:
         art(d, w, h)
-    d.text((w / 2, h * .66), title, font=fit(d, title, w * tw, h * .26), fill=main, anchor='mm')
+    yt, ys, kt, ks = (.66, .84, .26, .10) if art else (.45, .70, .34, .13)    # без рисунка название по центру и крупнее
+    d.text((w / 2, h * yt), title, font=fit(d, title, w * tw, h * kt), fill=main, anchor='mm')
     if sub:
-        d.text((w / 2, h * .84), sub, font=fit(d, sub, w * tw, h * .09, 700), fill=accent, anchor='mm')
+        d.text((w / 2, h * ys), sub, font=fit(d, sub, w * tw, h * ks, 700), fill=accent, anchor='mm')
     im.save(path)
     return path
 

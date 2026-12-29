@@ -11,12 +11,16 @@
 """
 import argparse
 import importlib.util
+import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -52,6 +56,15 @@ def plan(r, args):
             a, step = s.get('t0', .25), s.get('step', .22)
             ev.append([a + k * step for k in range(n)])
     return voice, starts, durs, ev
+
+
+def mesta(folder, f):
+    """Где на экране подписи и герои этого кадра (рендер кладёт json рядом с png)."""
+    p = os.path.join(folder, f[:-4] + '.json')
+    return json.load(open(p)) if os.path.exists(p) else None
+
+
+DOLI = (.03, .28, .52, .76, .98)   # какие моменты сцены показывать на листе: начало и конец обязательно
 
 
 def frame_list(sec, mode):
@@ -101,7 +114,7 @@ def main():
     if args.tolko is not None:
         i = args.tolko
         n = round(durs[i] * 24)
-        only = [int(n * q) for q in (.12, .3, .55, .9)] if args.mode == 'kadry' else None
+        only = [int(n * q) for q in DOLI] if args.mode == 'kadry' else None
         return render_scene(r, i, durs[i], args.mode, folder, only, args.do)
 
     if args.mode == 'kadry':
@@ -117,6 +130,27 @@ def main():
                 if f.startswith(f's{i}_'):
                     os.remove(os.path.join(folder, f))
     open(mark, 'w').write(' '.join(f'{d:.3f}' for d in durs))
+    # код сцены поправили: её старые кадры тоже не годятся, остальные сцены не трогаем
+    if args.mode != 'kadry':
+        import hashlib
+        import inspect
+        src = [inspect.getsource(s['scena']) for s in r.SCENES]
+        obsh = open(args.rolik, encoding='utf-8').read().split('\nSCENES')[0] + '\n'
+        for s in src:
+            obsh = obsh.replace(s, '')
+        otp = [hashlib.md5(s.encode()).hexdigest() for s in src + [obsh]]
+        mark = os.path.join(folder, 'kod.txt')
+        old = open(mark).read().split() if os.path.exists(mark) else []
+        est = {f[:f.index('_')] for f in os.listdir(folder) if f.endswith('.png')}
+        for i in range(len(src)):
+            if f's{i}' in est and (i >= len(old) - 1 or old[i] != otp[i]) and old:
+                print(f'сцена {i + 1} изменилась: считаю её заново', flush=True)
+                for f in os.listdir(folder):
+                    if f.startswith(f's{i}_'):
+                        os.remove(os.path.join(folder, f))
+        if old and est and old[-1] != otp[-1]:
+            print('⚠ изменился общий код файла (вне сцен). Если он влияет на картинку, пересчитай нужную сцену: --scena N', flush=True)
+        open(mark, 'w').write(' '.join(otp))
 
     base = [sys.executable, os.path.abspath(__file__), args.rolik, args.mode]
     for k in ('golos', 'taimingi'):
@@ -153,14 +187,16 @@ def main():
     if args.mode == 'kadry':
         fs = sorted(os.listdir(folder))
         fs = [f for f in fs if f.endswith('.png')]
-        cols, warn = 4, []
+        cols, warn = len(DOLI), []
         sheet = Image.new('RGB', (cols * 405, math.ceil(len(fs) / cols) * 720))
         for k, f in enumerate(fs):
             i, n = int(f[1]), int(f[3:7])
             im = Image.open(os.path.join(folder, f)).convert('RGB').resize((montaj.W, montaj.H), Image.LANCZOS)
-            for w_ in (montaj.zamer(im, r.SCENES[i]['titry']) if ev[i] and n / 24 >= ev[i][0] else []):   # до первого слова титров не мерим
+            ms = mesta(folder, f)
+            for w_ in montaj.zamer(im, tt[i], n / 24, ms):
                 warn.append(f'сцена {i + 1}, {n / 24:.1f} с: {w_}')
             im = montaj.grade(im, n)
+            montaj.risuy_metki(im, ms, n / 24, tt[i].niz)
             tt[i].draw(im, n / 24)
             sheet.paste(im.resize((405, 720), Image.LANCZOS), ((k % cols) * 405, k // cols * 720))
         sheet.save(os.path.join(outdir, 'kadry.jpg'), quality=88)
@@ -181,24 +217,40 @@ def main():
                             '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-shortest', '-movflags', '+faststart', dst], stdin=subprocess.PIPE)
     m = max(2, round(3 * fps / 24))                 # сколько кадров с каждой стороны стыка
     kind = getattr(r, 'PEREHOD', 'zoom')
-    sharp, g = [], 0
+    sharp, g, pred, stoit, v_doroge = [], 0, None, {}, {}
     for i in range(len(r.SCENES)):
         fl = list(frame_list(durs[i], args.mode))
         for k, f in enumerate(fl):
             im = Image.open(os.path.join(folder, f's{i}_{f:04d}.png')).convert('RGB').resize((montaj.W, montaj.H), Image.LANCZOS)
             sharp.append((i, k, len(fl), f, montaj.rezkost(im)))
+            mal = np.asarray(im.convert('L').resize((135, 240)), np.float32)
+            if k and pred is not None and np.abs(mal - pred).mean() < .16 * 24 / fps:
+                stoit.setdefault(i, []).append(f)
+            pred = mal
+            if k % 3 == 0:                          # лист видит пять кадров сцены, здесь проверяется вся сцена
+                for w_ in montaj.zamer(im, tt[i], f / 24, mesta(folder, f's{i}_{f:04d}.png')):
+                    if 'под словом' in w_ or 'обрезан' in w_ or 'под титры' in w_ or 'пустой' in w_:
+                        v_doroge.setdefault((i, re.sub(r' на \d+%', '', w_)), []).append(f / 24)
             im = montaj.grade(im, g)
-            tt[i].draw(im, f / 24)
             q = len(fl) - 1 - k
             s_out = (m - q) / m if i < len(r.SCENES) - 1 and q < m else 0
             s_in = (m - k) / m if i > 0 and k < m else 0
             if kind and (s_out or s_in):
                 im = montaj.perehod(im, max(s_out, s_in) ** 1.5, .35 if (q == 0 and s_out) else .18 if (k == 0 and s_in) else 0)
+            # титры и подписи после склейки: рывок смазывает картинку, а буквы остаются чёткими
+            montaj.risuy_metki(im, mesta(folder, f's{i}_{f:04d}.png'), f / 24, tt[i].niz)
+            tt[i].draw(im, f / 24)
             enc.stdin.write(im.tobytes())
             g += 1
     enc.stdin.close()
     if enc.wait():
         raise SystemExit('ffmpeg не собрал видео')
+    for (i, w_), ts in v_doroge.items():
+        print(f'⚠ сцена {i + 1}, {ts[0]:.1f}-{ts[-1]:.1f} с: {w_}')
+    for i, fl in stoit.items():
+        n = round(durs[i] * fps)
+        if len(fl) > max(.35 * n, .6 * fps):
+            print(f'⚠ СТОИТ: сцена {i + 1}, {len(fl) / fps:.1f} с почти без движения (с {fl[0] / 24:.1f} с): добавь наезд камеры или движение предмета')
     # смаз внутри сцены (не на стыке) — брак: зритель видит его сразу
     for i in range(len(r.SCENES)):
         sc_ = [x for x in sharp if x[0] == i]

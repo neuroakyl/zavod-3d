@@ -54,6 +54,7 @@ class Ctx:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         self.dur, self.frames = dur, max(1, round(dur * FPS))
         self.anims, self.per_frame = [], []
+        self.metki, self.geroi = [], []
         s = self.scene = bpy.context.scene
         s.render.engine = 'CYCLES'
         s.render.resolution_x, s.render.resolution_y, s.render.resolution_percentage = w, h, 100
@@ -123,11 +124,43 @@ class Ctx:
         self.scene.collection.objects.link(obj)
         return obj
 
+    def metka(self, text, gde, sdvig=(0, -220), t0=0.3, cvet=(255, 255, 255), size=58):
+        """Подпись с выноской к предмету. gde: точка (x, y, z), объект или fn(t) -> точка. sdvig: куда от точки поставить плашку,
+        в пикселях экрана 1080x1920 (минус по второму числу = выше). Плашку рисует монтаж поверх кадра: она всегда читается."""
+        self.metki.append((text, gde, sdvig, t0, cvet, size))
+
+    def geroy(self, obj, name='герой'):
+        """Главный предмет (или группа): проверка кадров скажет, если он обрезан краем или залез под титры."""
+        self.geroi.append((obj, name))
+
+    def ekran(self, p):
+        """Где точка мира окажется на экране 1080x1920: (x, y, перед камерой ли)."""
+        from bpy_extras.object_utils import world_to_camera_view
+        v = world_to_camera_view(self.scene, self.cam, Vector(p))
+        return v.x * 1080, (1 - v.y) * 1920, v.z > 0
+
+    def _mesta(self, t):
+        res = dict(metki=[], geroi=[])
+        for text, gde, sd, t0, cvet, size in self.metki:
+            p = gde(t) if callable(gde) else gde.matrix_world.translation if hasattr(gde, 'matrix_world') else gde
+            x, y, ok = self.ekran(p)
+            res['metki'].append(dict(text=text, x=x, y=y, dx=sd[0], dy=sd[1], t0=t0, cvet=cvet, size=size, vidno=bool(ok and 0 <= x <= 1080 and 0 <= y <= 1920)))
+        for obj, name in self.geroi:
+            pts = []
+            for o in [obj, *obj.children_recursive]:
+                if o.type == 'MESH' and not o.hide_render:
+                    pts += [self.ekran(o.matrix_world @ Vector(b)) for b in o.bound_box]
+            if pts:
+                xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+                res['geroi'].append(dict(name=name, x0=min(xs), y0=min(ys), x1=max(xs), y1=max(ys)))
+        return res
+
     def bake(self, blur=False):
         self.scene.render.use_motion_blur = blur
         self.scene.render.motion_blur_shutter = 0.22
         for obj, fn in self.anims:
-            obj.rotation_mode = 'XYZ'
+            if obj.rotation_mode != 'ZYX':      # 'ZYX' ставят сами: вращение вокруг себя при постоянном наклоне
+                obj.rotation_mode = 'XYZ'
             for f in range(0, self.frames + 2):
                 r = fn(f / FPS)
                 if 'loc' in r:
@@ -146,6 +179,10 @@ class Ctx:
         self.scene.frame_set(frame + 1)
         for fn in self.per_frame:
             fn(frame / FPS)
+        if self.metki or self.geroi:
+            bpy.context.view_layer.update()
+            with open(path.split('.png')[0] + '.json', 'w') as f:
+                json.dump(self._mesta(frame / FPS), f)
         self.scene.render.filepath = path
         bpy.ops.render.render(write_still=True)
 
@@ -184,6 +221,15 @@ def solid(color, rough=0.4, metal=0.0, coat=0.0, bump=0.0, bump_scale=60, emit=0
         bp.inputs['Strength'].default_value = bump
         nt.links.new(nz.outputs[0], bp.inputs['Height'])
         nt.links.new(bp.outputs[0], b.inputs['Normal'])
+    return m
+
+
+def svet_mat(color, sila=1.0):
+    """Ровный цвет, на который не влияют лампы (sila=0: полностью чёрный)."""
+    m, nt, b = _mat('ровный')
+    b.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    b.inputs['Roughness'].default_value, b.inputs['Specular IOR Level'].default_value = 1, 0
+    b.inputs['Emission Color'].default_value, b.inputs['Emission Strength'].default_value = (*color, 1), sila
     return m
 
 
@@ -239,14 +285,17 @@ def by_height(low, high, z, soft=0.4, rough=0.85, jag=1.2, scale=0.9):
     return m
 
 
-def picture(path, rough=0.45, coat=0.3):
-    """Картинка (этикетка, экран, логотип) по UV."""
+def picture(path, rough=0.45, coat=0.3, svetit=0.0):
+    """Картинка (этикетка, экран, логотип) по UV. svetit=.55: светится своим цветом (вывеска, экран ночью)."""
     m, nt, b = _mat('картинка')
     tx = nt.nodes.new('ShaderNodeTexImage')
     tx.image = bpy.data.images.load(path)
     nt.links.new(tx.outputs['Color'], b.inputs['Base Color'])
     b.inputs['Roughness'].default_value = rough
     b.inputs['Coat Weight'].default_value = coat
+    if svetit:
+        nt.links.new(tx.outputs['Color'], b.inputs['Emission Color'])
+        b.inputs['Emission Strength'].default_value = svetit
     return m
 
 
@@ -431,11 +480,13 @@ def backdrop(ctx, inner, outer, y=9, center=(0.5, 0.52), size=0.26, strength=1.0
     l.new(em.outputs[0], o_.inputs[0])
     o = plane_picture(ctx, wh[0], wh[1], m, 'фон')
     o.location = (0, y, z)
+    o['zadnik'] = 1
     return o
 
 
-def wet_floor(ctx, color, rough=0.07, ripple=0.12, size=40):
-    """Мокрый глянцевый пол с отражением."""
+def wet_floor(ctx, color, rough=0.07, ripple=0.045, size=40, tayot=(1.5, 7.5)):
+    """Мокрый глянцевый пол с отражением. Вдали растворяется в фоне (tayot: от какого y до какого), поэтому резкой линии горизонта нет.
+    Хочешь воду с рябью: ripple=.12. Хочешь видимый горизонт: tayot=None."""
     m, nt, b = _mat('пол')
     b.inputs['Base Color'].default_value = (*color, 1)
     b.inputs['Roughness'].default_value = rough
@@ -450,6 +501,14 @@ def wet_floor(ctx, color, rough=0.07, ripple=0.12, size=40):
     nt.links.new(nz.outputs[0], bp.inputs['Height'])
     nt.links.new(bp.outputs[0], b.inputs['Normal'])
     nt.links.new(bp.outputs[0], b.inputs['Coat Normal'])
+    if tayot:
+        geo, sep, mr = (nt.nodes.new('ShaderNode' + x) for x in ('NewGeometry', 'SeparateXYZ', 'MapRange'))
+        mr.interpolation_type = 'SMOOTHERSTEP'
+        mr.inputs['From Min'].default_value, mr.inputs['From Max'].default_value = tayot
+        mr.inputs['To Min'].default_value, mr.inputs['To Max'].default_value = 1, 0
+        nt.links.new(geo.outputs['Position'], sep.inputs[0])
+        nt.links.new(sep.outputs['Y'], mr.inputs['Value'])
+        nt.links.new(mr.outputs[0], b.inputs['Alpha'])
     s = size / 2
     return mesh_obj(ctx, 'пол', [(-s, -s, 0), (s, -s, 0), (s, s, 0), (-s, s, 0)], [(0, 1, 2, 3)], m, smooth=False)
 
@@ -534,6 +593,85 @@ def phone(ctx, screen, body=(0.12, 0.12, 0.14)):
     s = plane_picture(ctx, 1.34, 2.86, m)
     s.location = (0, -0.0765, 0)
     return group(ctx, b, s, name='телефон')
+
+
+def flakon(ctx, fluid, label=None, w=2.0, h=2.3, d=.85, level=.80, metall=(.83, .55, .20), kolpachok=True):
+    """Прямоугольный стеклянный флакон (духи, масло): толстые стенки, жидкость внутри, плоская этикетка, распылитель, колпачок.
+    label: картинка 1.35 к 1 (например, et.label(..., size=(1350, 1000), tw=.8)). kolpachok=False: виден распылитель, сопло смотрит вправо
+    на высоте h + .42. Вся высота с колпачком около h + 1.05."""
+    g, st = glass((.98, 1, 1)), .11
+    zc = h / 2
+    outer = box(ctx, (w, d, h), g, .16, 'флакон', 6)
+    inner = box(ctx, (w - 2 * st, d - 2 * st, h - .30), g, .10, 'полость', 5)
+    inner.data.flip_normals()
+    outer.location = (0, 0, zc)
+    inner.location = (0, 0, zc + .04)
+    zh = (h - .30) * level
+    f = box(ctx, (w - 2 * st + .012, d - 2 * st + .012, zh), fluid, .10, 'жидкость', 5)
+    f.location = (0, 0, zc + .04 - (h - .30) / 2 + zh / 2 - .006)
+    m = solid(metall, .22, 1.0)
+    parts = [outer, inner, f, lathe(ctx, 'шейка', smooth_profile([(0, h - .02), (.30, h - .02), (.34, h + .03), (.34, h + .10), (.25, h + .15), (.24, h + .24), (0, h + .24)], 4), m)]
+    if kolpachok:
+        cap = box(ctx, (.92, .74, .82), m, .07, 'колпачок')
+        cap.location = (0, 0, h + .62)
+        parts.append(cap)
+    else:
+        parts.append(lathe(ctx, 'распылитель', smooth_profile([(0, h + .24), (.20, h + .24), (.21, h + .28), (.21, h + .52), (.18, h + .57), (0, h + .57)], 4), m))
+        n = tube(ctx, [(.18, 0, h + .42), (.25, 0, h + .42)], [.045, .035], solid((.05, .04, .03), .3), 14, 'сопло')
+        parts.append(n)
+    if label:
+        lw = w * .66
+        p = plane_picture(ctx, lw, lw / 1.35, picture(label), 'этикетка')
+        p.location = (0, -d / 2 - .006, h * .43)
+        parts.append(p)
+    return group(ctx, parts, name='флакон')
+
+
+def stakan(ctx, label=None, kryshka=True, napitok=None, bumaga=(.86, .80, .70), manzheta=(.042, .012, .004), cvet_kryshki=(.025, .014, .010)):
+    """Бумажный стакан с собой (кофе, чай), высота 3.4 с крышкой, верх шире низа. label: картинка манжеты, широкая, рисунок по центру:
+    et.label('m.png', 'ТАН', 'КОФЕЙНЯ', фон, основной, акцент, size=(2100, 760), tw=.30). kryshka=False и napitok=solid((.36, .13, .025), .3):
+    открытый, сверху видно напиток на высоте 2.92 (радиус 1.03). Крышка отдельно: stakan_kryshka(ctx)."""
+    rz = lambda z: .78 + .32 * z / 3.0
+    prof = [(0, 0), (rz(0) - .05, 0), (rz(0), .05)] + [(rz(z), z) for z in (.7, 1.5, 2.3, 3.0)] + [(1.14, 3.01), (1.15, 3.06), (1.10, 3.09), (1.04, 3.05)]
+    prof += [(rz(z) - .06, z) for z in (2.9, 2.2, 1.4, .6, .12)] + [(0, .12)]
+    parts = [lathe(ctx, 'стакан', prof, solid(bumaga, .55), 96)]
+    parts.append(lathe(ctx, 'манжета', [(rz(z) + .012, z) for z in (.75, 1.45, 2.2)], solid(manzheta, .7), 96))
+    if label:
+        parts.append(lathe(ctx, 'рисунок', [(rz(.75 + 1.45 * i / 6) + .025, .75 + 1.45 * i / 6) for i in range(7)], picture(label, .6, .1), 72, arc=math.radians(210), uv=True))
+    if napitok:
+        parts.append(lathe(ctx, 'напиток', [(rz(2.92) - .065, 2.87), (rz(2.92) - .11, 2.92), (0, 2.92)], napitok, 96))
+    if kryshka:
+        parts.append(stakan_kryshka(ctx, cvet_kryshki))
+    return group(ctx, parts, name='стакан')
+
+
+def stakan_kryshka(ctx, color=(.025, .014, .010)):
+    """Крышка к stakan. Стоит на месте при loc=(0, 0, 0) стакана, для «щёлк» опускай её сверху."""
+    return lathe(ctx, 'крышка', [(0, 3.40), (.60, 3.40), (.68, 3.46), (.80, 3.46), (.86, 3.36), (.90, 3.27), (1.10, 3.24), (1.18, 3.18), (1.19, 3.00), (1.14, 2.98), (1.13, 3.04)], solid(color, .28, 0, .5), 96)
+
+
+def nalit(ctx, mat, otkuda, kuda, t0=.3, t1=2.1, r=.085):
+    """Струя льётся дугой из точки otkuda (носик) в точку kuda (поверхность) с t0 до t1, сверху толще, снизу тоньше, живая."""
+    n, sg = 30, 14
+    a, b = Vector(otkuda), Vector(kuda)
+    o = tube(ctx, [b + Vector((0, 0, i * .03)) for i in range(n)], [r] * n, mat, sg, 'струя')
+
+    def f(t):
+        rost, konec = out((t - t0) / .3, 2), max(0, (t - t1) / .3)
+        o.hide_render = t < t0 + .01 or konec >= 1
+        co = []
+        for i in range(n):
+            u = konec + (rost - konec) * i / (n - 1)
+            p = a + (b - a) * u
+            z = a.z + (b.z - a.z) * u ** 1.7
+            q = r * (1 - .4 * u) * (1 + .06 * math.sin(u * 16 - t * 22))
+            for k in range(sg):
+                w = 2 * math.pi * k / sg
+                co += [p.x + .02 * math.sin(u * 9 - t * 12) * u + q * math.cos(w), p.y - q * math.sin(w), z]
+        o.data.vertices.foreach_set('co', co)
+        o.data.update()
+    ctx.per_frame.append(f)
+    return o
 
 
 def podium(ctx, r=1.7, h=0.35, color=(0.9, 0.55, 0.1), rough=0.25):

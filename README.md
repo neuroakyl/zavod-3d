@@ -10,9 +10,16 @@
 
 Время в облаке — примерно 25–40 минут на ролик (4 ядра, без видеокарты). Уровень — реклама товара: предмет, всплеск, студийный свет, титры, музыка. Голос — свой mp3, прикреплённый с телефона.
 
+## Чтобы каждый раз не ждать установку (по желанию, один раз)
+В настройках облачного окружения Claude вставь в setup-скрипт:
+```bash
+git clone -q --depth 1 https://github.com/neuroakyl/zavod-3d /tmp/z && bash /tmp/z/skills/zavod-3d/ustanovka.sh
+```
+Там же в переменные: `BASH_MAX_TIMEOUT_MS=600000`. Без этого тоже работает: Claude поставит всё сам за 1-2 минуты.
+
 ## Что внутри
 - `skills/zavod-3d/SKILL.md` — инструкция для Claude.
-- `skills/zavod-3d/spravka.md` — кирпичики сцен, `roliki/bal.py` — образец.
+- `skills/zavod-3d/spravka.md` — кирпичики сцен, `roliki/` — образцы: `atyr.py` (дорогой товар), `bal.py` (еда), `vulkan.py` (урок).
 - Движок: `scena.py` (3D на Blender), `montaj.py` (цвет, титры, склейки, замер брака), `etiketka.py`, `zavod.py`, `ustanovka.sh`.
 
 ## Лицензия

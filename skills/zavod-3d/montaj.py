@@ -100,8 +100,9 @@ def perehod(im, s, flash=0.0):
 
 
 # ---------- проверка кадра ----------
-def zamer(im, titry):
-    """Замер кадра до титров: что не так. Возвращает список предупреждений (пустой = чисто)."""
+def zamer(im, titry, t=99.0, metki=None):
+    """Замер кадра до титров: что не так. titry: объект Titles. t: секунда сцены. metki: что записал рендер (подписи, герои).
+    Возвращает список предупреждений (пустой = чисто)."""
     a = np.asarray(im.convert('L').resize((W // 4, H // 4)), np.float32)
     bad = []
     m = a.mean()
@@ -112,15 +113,23 @@ def zamer(im, titry):
     white = (a > 250).mean()
     if white > .12:
         bad.append(f'выбито в белое {white * 100:.0f}% кадра')
-    n = len(titry['lines'])
-    y0, y1 = titry.get('y', 230), titry.get('y', 230) + titry.get('size', 118) * 1.16 * n
-    zone = a[int(y0 / 4):int(y1 / 4), 16:-16]
-    if zone.size:
-        light = (zone > 185).mean()
-        if light > .22:
-            bad.append(f'под титрами светлый фон {light * 100:.0f}%: белые буквы потеряются')
-        if zone.std() > 62:
-            bad.append('под титрами пёстро: буквы будут спорить с фоном')
+    # под каждым словом отдельно: светлый фон и край предмета (облако, луч, крыша), который буква перечёркивает
+    s = np.asarray(im.convert('L').resize((W // 4, H // 4)).filter(ImageFilter.GaussianBlur(1.2)), np.float32)
+    gy, gx = np.gradient(s)
+    kray = np.hypot(gx, gy)
+    for w_, x0, y0, x1, y1, at in titry.boxes:
+        if t < at:
+            continue
+        k = (slice(max(0, int(y0 / 4)), int(y1 / 4)), slice(max(0, int(x0 / 4)), int(x1 / 4)))
+        if not a[k].size:
+            continue
+        if (a[k] > 185).mean() > .22:
+            bad.append(f'под словом «{w_}» светлый фон: буквы потеряются')
+        elif (kray[k] > 9).mean() > .05:
+            bad.append(f'под словом «{w_}» край предмета: опусти предмет, сдвинь камеру или подними титры')
+    bad += zamer_mest(titry, metki, t)
+    if (kray > 9).mean() < .002:
+        bad.append('кадр почти пустой: пусть предмет будет виден с первого кадра')
     low = a[int(H / 4 * .62):, :]
     if (low > 248).mean() > .025:
         bad.append(f'белое пятно внизу ({(low > 248).mean() * 100:.0f}% нижней части): отражение лампы в полу или жидкости, спрячь лампу из отражений (visible_glossy = False)')
@@ -128,6 +137,24 @@ def zamer(im, titry):
     edge = np.concatenate([a[:, :int(W / 4 * .12)].ravel(), a[:, -int(W / 4 * .12):].ravel()])
     if mid.mean() < edge.mean() * .9:
         bad.append('центр не ярче краёв: герой не выделен светом')
+    return bad
+
+
+def zamer_mest(titry, metki, t):
+    """Где на экране герои и подписи: обрезано краем, залезло под титры."""
+    bad = []
+    for g in (metki or {}).get('geroi', []):
+        x0, y0, x1, y1 = g['x0'], g['y0'], g['x1'], g['y1']
+        wd, hg = max(1, x1 - x0), max(1, y1 - y0)
+        cut = max(-x0 / wd, (x1 - W) / wd, -y0 / hg, (y1 - H) / hg)
+        if cut > .05:
+            bad.append(f'«{g["name"]}» обрезан краем кадра на {cut * 100:.0f}%')
+        over = [w_ for w_, a0, b0, a1, b1, at in titry.boxes if t >= at and min(x1, a1) - max(x0, a0) > 12 and min(y1, b1) - max(y0, b0) > 12]
+        if over:
+            bad.append(f'«{g["name"]}» залез под титры ({", ".join(over)})')
+    for m in (metki or {}).get('metki', []):
+        if not m['vidno']:
+            bad.append(f'подпись «{m["text"]}» указывает за край кадра')
     return bad
 
 
@@ -155,31 +182,42 @@ class Titles:
     """Слова выскакивают по одному. phrase = dict(lines=['ТООНУН', '*БАЛЫ'], y=230, size=120), * значит жёлтым."""
 
     def __init__(self, phrase, times):
-        self.items = []
-        lines = phrase['lines']
+        self.items, self.boxes = [], []
         size, y = phrase.get('size', 118), phrase.get('y', 230)
-        k = 0
-        for ln in lines:
-            ws, hot = [], False
-            for w in ln.split():
-                if w.startswith('*'):
-                    hot, w = True, w[1:]
-                ws.append((w, YELLOW if hot else (255, 255, 255)))
+
+        def shirina(ws, sz):
+            return sum(font(sz, 900).getlength(w.lstrip('*')) for w in ws) + sz * .3 * (len(ws) - 1)
+
+        def vlezet(ws):
             sz = size
-            while True:
-                gap = sz * .3
-                wd = sum(font(sz, 900).getlength(w) for w, _ in ws) + gap * (len(ws) - 1)
-                if wd <= W - 130 or sz < 30:
-                    break
-                sz *= .96
-            x = (W - wd) / 2
-            for w, c in ws:
+            while shirina(ws, sz) > W - 130 and sz > 30:
+                sz *= .97
+            return sz
+        lines = [ln.split() for ln in phrase['lines']]
+        # длинная строка не мельчает, а переносится, пока строк не больше трёх
+        i = 0
+        while i < len(lines):
+            if len(lines) < 3 and len(lines[i]) > 1 and vlezet(lines[i]) < size * .85:
+                ws = lines[i]
+                k = min(range(1, len(ws)), key=lambda q: max(shirina(ws[:q], size), shirina(ws[q:], size)))
+                lines[i:i + 1] = [ws[:k], ws[k:]]
+            i += 1
+        szs = [vlezet(ws) for ws in lines]
+        szs = [min(s, min(szs) / .85) for s in szs]        # соседние строки не отличаются по росту больше чем на 15%
+        k = 0
+        for ws, sz in zip(lines, szs):
+            gap = sz * .3
+            x = (W - shirina(ws, sz)) / 2
+            for w in ws:
+                c, w = (YELLOW, w[1:]) if w.startswith('*') else ((255, 255, 255), w)
                 im, ww, p = word_img(w, sz, c)
                 t = times[min(k, len(times) - 1)]
                 self.items.append((im, x + ww / 2, y + sz * .6, t))
+                self.boxes.append((w, x, y + sz * .1, x + ww, y + sz * 1.05, t))
                 x += font(sz, 900).getlength(w) + gap
                 k += 1
             y += sz * 1.16
+        self.niz = y
 
     def draw(self, fr, t):
         for im, cx, cy, at in self.items:
@@ -193,6 +231,35 @@ class Titles:
                 im2 = im2.copy()
                 im2.putalpha(im2.getchannel('A').point(lambda v: int(v * a)))
             fr.paste(im2, (int(cx - im2.width / 2), int(cy - im2.height / 2)), im2)
+
+
+def risuy_metki(fr, metki, t, niz=0):
+    """Подписи с выноской: точка на предмете, линия, плашка. Место точки посчитал рендер, поэтому подпись едет вместе с предметом,
+    всегда читается и не вылезает за край и под титры."""
+    for m in (metki or {}).get('metki', []):
+        q = (t - m['t0']) / .28
+        if q <= 0 or not m['vidno']:
+            continue
+        q = 1 - (1 - min(1, q)) ** 3
+        sz = m.get('size', 58)
+        f = font(sz, 900)
+        x0, y0, x1, y1 = f.getbbox(m['text'])
+        pw, ph = x1 - x0 + sz * 1.0, sz * 1.55
+        cx = min(W - 40 - pw / 2, max(40 + pw / 2, m['x'] + m['dx']))
+        cy = min(H - 330 - ph / 2, max(niz + 20 + ph / 2, m['y'] + m['dy']))   # низ экрана занимают кнопки Instagram
+        ov = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(ov)
+        col = tuple(m.get('cvet', (255, 255, 255)))
+        ex, ey = m['x'] + (cx - m['x']) * q, m['y'] + (cy - m['y']) * q
+        d.line((m['x'], m['y'], ex, ey), fill=(*col, 235), width=6)
+        d.ellipse((m['x'] - 15, m['y'] - 15, m['x'] + 15, m['y'] + 15), fill=(*col, 255), outline=(20, 20, 26, 255), width=5)
+        if q > .55:
+            k = (q - .55) / .45
+            w2, h2 = pw / 2 * (.7 + .3 * k), ph / 2 * (.7 + .3 * k)
+            d.rounded_rectangle((cx - w2, cy - h2, cx + w2, cy + h2), radius=h2 * .45, fill=(*col, int(255 * k)))
+            dark = sum(col) > 380
+            d.text((cx, cy), m['text'], font=font(sz * (.7 + .3 * k), 900), fill=(*((18, 18, 24) if dark else (255, 255, 255)), int(255 * k)), anchor='mm')
+        fr.paste(ov, (0, 0), ov)
 
 
 # ---------- голос ----------
